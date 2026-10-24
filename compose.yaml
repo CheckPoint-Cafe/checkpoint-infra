@@ -1,0 +1,55 @@
+services:
+  ms-clientes:
+    build:
+      context: ../ms-clientes
+      dockerfile: Dockerfile
+    image: checkpoint/ms-clientes:local
+    ports:
+      - "127.0.0.1:8081:8081"
+    environment:
+      SPRING_DATASOURCE_URL: "jdbc:h2:file:/app/data/clientes;DB_CLOSE_ON_EXIT=FALSE"
+    volumes:
+      - clientes_data:/app/data
+    restart: unless-stopped
+  ms-reservas:
+    build:
+      context: ../ms-reservas
+      dockerfile: Dockerfile
+    image: checkpoint/ms-reservas:local
+    ports:
+      - "127.0.0.1:8082:8082"
+    environment:
+      SPRING_DATASOURCE_URL: "jdbc:h2:file:/app/data/reservas;DB_CLOSE_ON_EXIT=FALSE"
+    volumes:
+      - reservas_data:/app/data
+    restart: unless-stopped
+  ms-biblioteca:
+    build:
+      context: ../ms-biblioteca
+      dockerfile: Dockerfile
+    image: checkpoint/ms-biblioteca:local
+    ports:
+      - "127.0.0.1:8083:8083"
+    environment:
+      SPRING_DATASOURCE_URL: "jdbc:h2:file:/app/data/biblioteca;DB_CLOSE_ON_EXIT=FALSE"
+    volumes:
+      - biblioteca_data:/app/data
+    restart: unless-stopped
+  ms-pedidos:
+    build:
+      context: ../ms-pedidos
+      dockerfile: Dockerfile
+    image: checkpoint/ms-pedidos:local
+    ports:
+      - "127.0.0.1:8084:8084"
+    environment:
+      SPRING_DATASOURCE_URL: "jdbc:h2:file:/app/data/pedidos;DB_CLOSE_ON_EXIT=FALSE"
+    volumes:
+      - pedidos_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  clientes_data:
+  reservas_data:
+  biblioteca_data:
+  pedidos_data:

@@ -1,0 +1,137 @@
+# Provision y configuracion de la nube (IaC) + cluster Docker Swarm + despliegue del stack.
+# 1) valida plantillas  2) CloudFormation: EC2, ECR, SQS+DLQ, API Gateway, S3
+# 3) inicializa Swarm (manager + workers) y crea secrets  4) docker stack deploy  5) prueba de humo
+name: Infraestructura AWS + Docker Swarm
+
+on:
+  push:
+    branches: [main]
+    paths: ["infra/**", "swarm/**", "scripts/**", ".github/workflows/infra.yml"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag de las imagenes a desplegar
+        default: latest
+
+env:
+  AWS_REGION: us-east-1
+  STACK_NAME: checkpoint-base
+  SSH_KEY: /home/runner/.ssh/labsuser.pem
+
+concurrency:
+  group: infra
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validar plantillas
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Validar CloudFormation
+        run: aws cloudformation validate-template --template-body file://infra/base.yml
+      - name: Validar stack de Swarm
+        run: REGISTRY=validacion docker compose -f swarm/docker-stack.yml config -q
+      - name: Validar scripts
+        run: bash -n scripts/*.sh && shellcheck -S error scripts/*.sh
+
+  provision:
+    name: Provisionar servicios cloud (CloudFormation)
+    needs: validate
+    runs-on: ubuntu-latest
+    outputs:
+      manager: ${{ steps.out.outputs.manager }}
+      api: ${{ steps.out.outputs.api }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Crear / actualizar stack base
+        run: |
+          aws cloudformation deploy \
+            --template-file infra/base.yml \
+            --stack-name "$STACK_NAME" \
+            --parameter-overrides KeyName=vockey InstanceType=t3.medium \
+            --no-fail-on-empty-changeset \
+            --tags proyecto=checkpoint-cafe
+      - name: Encender instancias detenidas (el Learner Lab las apaga al cerrar la sesion)
+        run: |
+          IDS=$(aws ec2 describe-instances --filters Name=tag:checkpoint-role,Values=manager,worker Name=instance-state-name,Values=stopped --query "Reservations[].Instances[].InstanceId" --output text)
+          if [ -n "$IDS" ]; then aws ec2 start-instances --instance-ids $IDS; aws ec2 wait instance-running --instance-ids $IDS; sleep 30; fi
+      - name: Salidas del stack
+        id: out
+        run: |
+          out() { aws cloudformation describe-stacks --stack-name "$STACK_NAME" --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text; }
+          echo "manager=$(out ManagerPublicIp)" >> "$GITHUB_OUTPUT"
+          echo "api=$(out ApiUrl)" >> "$GITHUB_OUTPUT"
+          aws cloudformation describe-stacks --stack-name "$STACK_NAME" --query "Stacks[0].Outputs" --output table
+
+  swarm:
+    name: Configurar Docker Swarm y desplegar stack
+    needs: provision
+    runs-on: ubuntu-latest
+    environment: produccion
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Llave SSH
+        run: |
+          install -m 700 -d ~/.ssh
+          echo "${{ secrets.EC2_SSH_KEY }}" > "$SSH_KEY"
+          chmod 600 "$SSH_KEY"
+      - name: Inicializar cluster (manager + workers)
+        run: ./scripts/swarm-init.sh
+      - name: Crear Docker secrets
+        env:
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+        run: ./scripts/create-secrets.sh
+      - name: Verificar que existan imagenes en ECR
+        id: images
+        run: |
+          faltan=""
+          for s in ms-auth ms-clientes ms-reservas ms-biblioteca ms-pedidos; do
+            n=$(aws ecr describe-images --repository-name "checkpoint/$s" --query 'length(imageDetails)' --output text 2>/dev/null || echo 0)
+            [ "$n" = "0" ] && faltan="$faltan $s"
+          done
+          if [ -n "$faltan" ]; then
+            echo "::warning::Faltan imagenes en ECR:$faltan. Ejecuta el pipeline de esos repositorios y vuelve a correr este."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Desplegar stack
+        if: steps.images.outputs.ready == 'true'
+        env:
+          TAG: ${{ github.event.inputs.tag || 'latest' }}
+        run: ./scripts/deploy-stack.sh
+      - name: Prueba de humo (API Gateway -> gateway -> ms-auth)
+        if: steps.images.outputs.ready == 'true'
+        env:
+          API_URL: ${{ needs.provision.outputs.api }}
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+        run: |
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API_URL/api/auth/login" \
+              -H 'Content-Type: application/json' -d "{\"username\":\"admin\",\"password\":\"$ADMIN_PASSWORD\"}")
+            echo "intento $i: HTTP $code"
+            [ "$code" = "200" ] && exit 0
+            sleep 10
+          done
+          exit 1

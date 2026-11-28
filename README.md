@@ -106,6 +106,11 @@ En **la organización CheckPoint-Cafe → Settings → Secrets and variables →
 
 Desde ese momento, cada push a `main` de un microservicio hace **build → test → imagen → rolling update** sin intervención manual.
 
+**Al retomar el lab en otra sesión (*Start Lab*):**
+1. Actualizar los 3 secrets `AWS_*` con las credenciales nuevas.
+2. Esperar 3–5 min. Las instancias se encienden y el Swarm vuelve a levantar los servicios sin intervención (la IP elástica, el volumen de MySQL y los secrets se conservan).
+3. Ejecutar el pipeline de **fn-pedidos** (*Run workflow*). Al cerrar la sesión, el Learner Lab **deshabilita el disparador SQS → Lambda** (estado `Disabled`, `USER_INITIATED`). En ese caso los pedidos quedan en `EN_COLA` y los mensajes se acumulan en la cola. El paso *Reactivar el disparador SQS* del pipeline lo vuelve a habilitar.
+
 ### 3.3 Qué hace cada pipeline
 
 | Pipeline | Etapas |

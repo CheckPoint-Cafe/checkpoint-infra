@@ -70,6 +70,12 @@ docker compose ps
 2. Ejecutar **MS Auth → Login admin** (`admin` / `admin123` en local). El token queda en la variable `{{token}}` y la colección lo envía como `Bearer` automáticamente.
 3. Ejecutar el resto de carpetas igual que en la EP2.
 
+> **Si vienen de la EP2:** los volúmenes `checkpoint-infra_*_data` creados entonces tienen archivos de `root`, y las imágenes de la EP3 corren como el usuario no-root `spring` (uid 100). Los GET funcionan, pero los POST/PUT/DELETE fallan con *"The database is read only"* (500). Se corrige sin perder datos:
+> ```bash
+> for v in clientes reservas biblioteca pedidos; do docker run --rm -v checkpoint-infra_${v}_data:/d alpine:3.20 chown -R 100:101 /d; done
+> docker compose restart
+> ```
+
 En local los pedidos quedan `RECIBIDO`, porque no hay cola configurada. Para probar SQS desde local: `SQS_QUEUE_URL=<url> docker compose up -d ms-pedidos` (requiere credenciales AWS en el contenedor).
 
 ---

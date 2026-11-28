@@ -83,7 +83,7 @@
             "url": "http://localhost:8085/api/auth/login",
             "body": {
               "mode": "raw",
-              "raw": "{\"username\":\"admin\",\"password\":\"mala\"}"
+              "raw": "{\"username\":\"admin\",\"password\":\"incorrecta\"}"
             },
             "auth": {
               "type": "noauth"
@@ -425,10 +425,20 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\"clienteId\": 1, \"espacio\": \"Mesa 1\", \"fecha\": \"2026-11-15\", \"horario\": \"18:00\"}"
+              "raw": "{\"clienteId\": 1, \"espacio\": \"{{espacioReserva}}\", \"fecha\": \"2026-11-15\", \"horario\": \"18:00\"}"
             }
           },
           "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Espacio unico por ejecucion: evita el 409 si una corrida anterior quedo a medias",
+                  "pm.collectionVariables.set(\"espacioReserva\",\"Mesa QA-\"+Date.now());"
+                ]
+              }
+            },
             {
               "listen": "test",
               "script": {
@@ -489,7 +499,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\"clienteId\": 1, \"espacio\": \"Mesa 1\", \"fecha\": \"2026-11-15\", \"horario\": \"18:00\"}"
+              "raw": "{\"clienteId\": 1, \"espacio\": \"{{espacioReserva}}\", \"fecha\": \"2026-11-15\", \"horario\": \"18:00\"}"
             }
           },
           "event": [
@@ -551,7 +561,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\"clienteId\": 1, \"espacio\": \"Mesa 1\", \"fecha\": \"2026-11-15\", \"horario\": \"18:00\"}"
+              "raw": "{\"clienteId\": 1, \"espacio\": \"{{espacioReserva}}\", \"fecha\": \"2026-11-15\", \"horario\": \"18:00\"}"
             }
           },
           "event": [
@@ -1440,6 +1450,10 @@
     {
       "key": "adminPassword",
       "value": "REEMPLAZAR"
+    },
+    {
+      "key": "espacioReserva",
+      "value": "Mesa 1"
     }
   ]
 }

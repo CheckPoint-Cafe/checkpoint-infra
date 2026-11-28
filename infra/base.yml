@@ -98,7 +98,7 @@ Resources:
       GroupDescription: Checkpoint Swarm - HTTP publico, SSH y puertos internos de Swarm
       SecurityGroupIngress:
         - { IpProtocol: tcp, FromPort: 22, ToPort: 22, CidrIp: !Ref SshCidr, Description: SSH }
-        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0, Description: Gateway (API Gateway -> nginx) }
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0, Description: Gateway (API Gateway to nginx) }
       Tags: [{ Key: Name, Value: checkpoint-swarm }]
   # Puertos de Docker Swarm solo entre miembros del mismo grupo de seguridad
   SwarmIngressManagement:

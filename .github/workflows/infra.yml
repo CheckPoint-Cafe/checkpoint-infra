@@ -36,6 +36,12 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
       - name: Validar CloudFormation
         run: aws cloudformation validate-template --template-body file://infra/base.yml
+      - name: Validar descripciones de reglas del security group
+        # EC2 solo acepta a-zA-Z0-9. _-:/()#,@[]+=&;{}!$* en Description (validate-template no lo revisa)
+        run: |
+          if grep -oP 'Description: [^,}]+' infra/base.yml | grep -v '^Description: >' | grep -vP '^Description: [a-zA-Z0-9. _\-:/()#,@\[\]+=&;{}!$*]+$'; then
+            echo "::error file=infra/base.yml::Descripcion de regla con caracteres no permitidos por EC2"; exit 1
+          fi
       - name: Validar stack de Swarm
         run: REGISTRY=validacion docker compose -f swarm/docker-stack.yml config -q
       - name: Validar scripts
@@ -56,6 +62,16 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
           aws-region: ${{ env.AWS_REGION }}
+      - name: Limpiar intento fallido anterior (ROLLBACK_COMPLETE)
+        # Un stack que fallo en su primera creacion queda en ROLLBACK_COMPLETE, sin recursos,
+        # y CloudFormation no permite actualizarlo: hay que borrarlo para volver a crearlo.
+        run: |
+          STATUS=$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --query "Stacks[0].StackStatus" --output text 2>/dev/null || echo NO_EXISTE)
+          echo "Estado actual: $STATUS"
+          if [ "$STATUS" = ROLLBACK_COMPLETE ]; then
+            aws cloudformation delete-stack --stack-name "$STACK_NAME"
+            aws cloudformation wait stack-delete-complete --stack-name "$STACK_NAME"
+          fi
       - name: Crear / actualizar stack base
         run: |
           aws cloudformation deploy \
@@ -64,6 +80,12 @@ jobs:
             --parameter-overrides KeyName=vockey InstanceType=t3.medium \
             --no-fail-on-empty-changeset \
             --tags proyecto=checkpoint-cafe
+      - name: Eventos con error del stack
+        if: failure()
+        run: |
+          aws cloudformation describe-stack-events --stack-name "$STACK_NAME" --max-items 40 \
+            --query "StackEvents[?ends_with(ResourceStatus,'FAILED')].[Timestamp,LogicalResourceId,ResourceStatus,ResourceStatusReason]" \
+            --output table || true
       - name: Encender instancias detenidas (el Learner Lab las apaga al cerrar la sesion)
         run: |
           IDS=$(aws ec2 describe-instances --filters Name=tag:checkpoint-role,Values=manager,worker Name=instance-state-name,Values=stopped --query "Reservations[].Instances[].InstanceId" --output text)

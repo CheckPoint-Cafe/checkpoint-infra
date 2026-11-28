@@ -1,54 +1,65 @@
+# Entorno LOCAL (docker compose up --build -d). Para AWS se usa swarm/docker-stack.yml
+x-jwt: &jwt
+  JWT_SECRET: "dev-local-secret-cambiar-0123456789abcdef"
+
 services:
-  ms-clientes:
-    build:
-      context: ../ms-clientes
-      dockerfile: Dockerfile
-    image: checkpoint/ms-clientes:local
-    ports:
-      - "127.0.0.1:8081:8081"
+  ms-auth:
+    build: { context: ../ms-auth }
+    image: checkpoint/ms-auth:local
+    ports: ["127.0.0.1:8085:8085"]
     environment:
+      <<: *jwt
+      SPRING_DATASOURCE_URL: "jdbc:h2:file:/app/data/auth;DB_CLOSE_ON_EXIT=FALSE"
+      ADMIN_PASSWORD: "admin123"
+    volumes: [auth_data:/app/data]
+    restart: unless-stopped
+  ms-clientes:
+    build: { context: ../ms-clientes }
+    image: checkpoint/ms-clientes:local
+    ports: ["127.0.0.1:8081:8081"]
+    environment:
+      <<: *jwt
       SPRING_DATASOURCE_URL: "jdbc:h2:file:/app/data/clientes;DB_CLOSE_ON_EXIT=FALSE"
-    volumes:
-      - clientes_data:/app/data
+    volumes: [clientes_data:/app/data]
     restart: unless-stopped
   ms-reservas:
-    build:
-      context: ../ms-reservas
-      dockerfile: Dockerfile
+    build: { context: ../ms-reservas }
     image: checkpoint/ms-reservas:local
-    ports:
-      - "127.0.0.1:8082:8082"
+    ports: ["127.0.0.1:8082:8082"]
     environment:
+      <<: *jwt
       SPRING_DATASOURCE_URL: "jdbc:h2:file:/app/data/reservas;DB_CLOSE_ON_EXIT=FALSE"
-    volumes:
-      - reservas_data:/app/data
+    volumes: [reservas_data:/app/data]
     restart: unless-stopped
   ms-biblioteca:
-    build:
-      context: ../ms-biblioteca
-      dockerfile: Dockerfile
+    build: { context: ../ms-biblioteca }
     image: checkpoint/ms-biblioteca:local
-    ports:
-      - "127.0.0.1:8083:8083"
+    ports: ["127.0.0.1:8083:8083"]
     environment:
+      <<: *jwt
       SPRING_DATASOURCE_URL: "jdbc:h2:file:/app/data/biblioteca;DB_CLOSE_ON_EXIT=FALSE"
-    volumes:
-      - biblioteca_data:/app/data
+    volumes: [biblioteca_data:/app/data]
     restart: unless-stopped
   ms-pedidos:
-    build:
-      context: ../ms-pedidos
-      dockerfile: Dockerfile
+    build: { context: ../ms-pedidos }
     image: checkpoint/ms-pedidos:local
-    ports:
-      - "127.0.0.1:8084:8084"
+    ports: ["127.0.0.1:8084:8084"]
     environment:
+      <<: *jwt
       SPRING_DATASOURCE_URL: "jdbc:h2:file:/app/data/pedidos;DB_CLOSE_ON_EXIT=FALSE"
-    volumes:
-      - pedidos_data:/app/data
+      # Opcional: URL de la cola real para probar SQS desde local (requiere credenciales AWS)
+      SQS_QUEUE_URL: "${SQS_QUEUE_URL:-}"
+    volumes: [pedidos_data:/app/data]
+    restart: unless-stopped
+  gateway:
+    image: nginx:1.27-alpine
+    ports: ["127.0.0.1:8080:80"]
+    volumes: ["./swarm/gateway/nginx.conf:/etc/nginx/nginx.conf:ro"]
+    depends_on: [ms-auth, ms-clientes, ms-reservas, ms-biblioteca, ms-pedidos]
     restart: unless-stopped
 
 volumes:
+  auth_data:
   clientes_data:
   reservas_data:
   biblioteca_data:

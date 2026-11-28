@@ -1,0 +1,227 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Checkpoint Cafe - infraestructura base (EP3). Pensada para AWS Academy Learner Lab:
+  usa LabRole / LabInstanceProfile (no crea roles IAM) y el par de llaves vockey.
+  Crea: cluster EC2 para Docker Swarm (1 manager + 2 workers), repositorios ECR, cola SQS con DLQ,
+  API Gateway HTTP y bucket S3 de artefactos para la funcion Lambda.
+
+Parameters:
+  KeyName:
+    Type: AWS::EC2::KeyPair::KeyName
+    Default: vockey
+  InstanceType:
+    Type: String
+    Default: t3.medium
+    AllowedValues: [t3.small, t3.medium, t3.large]
+  SshCidr:
+    Type: String
+    Default: 0.0.0.0/0
+    Description: Origen permitido para SSH (los runners de GitHub Actions no tienen IP fija)
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+
+Resources:
+  # ---------------------------------------------------------------- Registro de imagenes
+  EcrAuth:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: checkpoint/ms-auth
+      EmptyOnDelete: true
+      ImageScanningConfiguration: { ScanOnPush: true }   # escaneo de vulnerabilidades
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules":[{"rulePriority":1,"description":"Conservar 10 imagenes","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":10},"action":{"type":"expire"}}]}'
+  EcrClientes:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: checkpoint/ms-clientes
+      EmptyOnDelete: true
+      ImageScanningConfiguration: { ScanOnPush: true }   # escaneo de vulnerabilidades
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules":[{"rulePriority":1,"description":"Conservar 10 imagenes","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":10},"action":{"type":"expire"}}]}'
+  EcrReservas:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: checkpoint/ms-reservas
+      EmptyOnDelete: true
+      ImageScanningConfiguration: { ScanOnPush: true }   # escaneo de vulnerabilidades
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules":[{"rulePriority":1,"description":"Conservar 10 imagenes","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":10},"action":{"type":"expire"}}]}'
+  EcrBiblioteca:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: checkpoint/ms-biblioteca
+      EmptyOnDelete: true
+      ImageScanningConfiguration: { ScanOnPush: true }   # escaneo de vulnerabilidades
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules":[{"rulePriority":1,"description":"Conservar 10 imagenes","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":10},"action":{"type":"expire"}}]}'
+  EcrPedidos:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: checkpoint/ms-pedidos
+      EmptyOnDelete: true
+      ImageScanningConfiguration: { ScanOnPush: true }   # escaneo de vulnerabilidades
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules":[{"rulePriority":1,"description":"Conservar 10 imagenes","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":10},"action":{"type":"expire"}}]}'
+
+  # ---------------------------------------------------------------- Mensajeria asincrona
+  PedidosDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: checkpoint-pedidos-dlq
+      MessageRetentionPeriod: 1209600   # 14 dias para revisar mensajes fallidos
+  PedidosQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: checkpoint-pedidos
+      VisibilityTimeout: 180            # >= 6 x timeout de la Lambda (30 s)
+      MessageRetentionPeriod: 345600    # 4 dias
+      ReceiveMessageWaitTimeSeconds: 20 # long polling
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt PedidosDLQ.Arn
+        maxReceiveCount: 3
+
+  # ---------------------------------------------------------------- Artefactos (codigo Lambda)
+  ArtifactsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  # ---------------------------------------------------------------- Red y cluster Swarm
+  SwarmSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Checkpoint Swarm - HTTP publico, SSH y puertos internos de Swarm
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 22, ToPort: 22, CidrIp: !Ref SshCidr, Description: SSH }
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0, Description: Gateway (API Gateway -> nginx) }
+      Tags: [{ Key: Name, Value: checkpoint-swarm }]
+  # Puertos de Docker Swarm solo entre miembros del mismo grupo de seguridad
+  SwarmIngressManagement:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties: { GroupId: !GetAtt SwarmSecurityGroup.GroupId, SourceSecurityGroupId: !GetAtt SwarmSecurityGroup.GroupId, IpProtocol: tcp, FromPort: 2377, ToPort: 2377, Description: Swarm management }
+  SwarmIngressGossipTcp:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties: { GroupId: !GetAtt SwarmSecurityGroup.GroupId, SourceSecurityGroupId: !GetAtt SwarmSecurityGroup.GroupId, IpProtocol: tcp, FromPort: 7946, ToPort: 7946, Description: Swarm gossip TCP }
+  SwarmIngressGossipUdp:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties: { GroupId: !GetAtt SwarmSecurityGroup.GroupId, SourceSecurityGroupId: !GetAtt SwarmSecurityGroup.GroupId, IpProtocol: udp, FromPort: 7946, ToPort: 7946, Description: Swarm gossip UDP }
+  SwarmIngressOverlay:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties: { GroupId: !GetAtt SwarmSecurityGroup.GroupId, SourceSecurityGroupId: !GetAtt SwarmSecurityGroup.GroupId, IpProtocol: udp, FromPort: 4789, ToPort: 4789, Description: Swarm overlay VXLAN }
+
+  SwarmLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref LatestAmiId
+        InstanceType: !Ref InstanceType
+        KeyName: !Ref KeyName
+        IamInstanceProfile: { Name: LabInstanceProfile }
+        SecurityGroupIds: [!GetAtt SwarmSecurityGroup.GroupId]
+        # Hop limit 2: los contenedores pueden obtener las credenciales del LabRole (IMDSv2)
+        MetadataOptions: { HttpTokens: required, HttpPutResponseHopLimit: 2, HttpEndpoint: enabled }
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs: { VolumeSize: 20, VolumeType: gp3, Encrypted: true }
+        UserData:
+          Fn::Base64: |
+            #!/bin/bash
+            set -eux
+            dnf install -y docker
+            systemctl enable --now docker
+            usermod -aG docker ec2-user
+            touch /var/lib/cloud/instance/docker-ready
+
+  SwarmManager:
+    Type: AWS::EC2::Instance
+    Properties:
+      LaunchTemplate: { LaunchTemplateId: !Ref SwarmLaunchTemplate, Version: !GetAtt SwarmLaunchTemplate.LatestVersionNumber }
+      Tags: [{ Key: Name, Value: checkpoint-manager }, { Key: checkpoint-role, Value: manager }]
+  SwarmWorker1:
+    Type: AWS::EC2::Instance
+    Properties:
+      LaunchTemplate: { LaunchTemplateId: !Ref SwarmLaunchTemplate, Version: !GetAtt SwarmLaunchTemplate.LatestVersionNumber }
+      Tags: [{ Key: Name, Value: checkpoint-worker-1 }, { Key: checkpoint-role, Value: worker }]
+  SwarmWorker2:
+    Type: AWS::EC2::Instance
+    Properties:
+      LaunchTemplate: { LaunchTemplateId: !Ref SwarmLaunchTemplate, Version: !GetAtt SwarmLaunchTemplate.LatestVersionNumber }
+      Tags: [{ Key: Name, Value: checkpoint-worker-2 }, { Key: checkpoint-role, Value: worker }]
+
+  # IP fija para el manager: sobrevive al apagado del Learner Lab y es el destino del API Gateway
+  ManagerEIP:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      InstanceId: !Ref SwarmManager
+      Tags: [{ Key: Name, Value: checkpoint-manager }]
+
+  # ---------------------------------------------------------------- API Gateway (entrada publica)
+  HttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: checkpoint-api
+      ProtocolType: HTTP
+      Description: Punto de entrada publico; solo expone /api/* hacia el gateway del cluster
+      CorsConfiguration:
+        AllowOrigins: ["*"]
+        AllowMethods: [GET, POST, PUT, PATCH, DELETE, OPTIONS]
+        AllowHeaders: [Authorization, Content-Type]
+  SwarmIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: HTTP_PROXY
+      IntegrationMethod: ANY
+      IntegrationUri: !Sub "http://${ManagerEIP}/api/{proxy}"
+      PayloadFormatVersion: "1.0"
+      TimeoutInMillis: 29000
+  ApiRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: ANY /api/{proxy+}
+      Target: !Sub integrations/${SwarmIntegration}
+  ApiAccessLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /checkpoint/api-gateway
+      RetentionInDays: 7
+  ApiStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref HttpApi
+      StageName: $default
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 50        # protege el backend de picos / abuso
+        ThrottlingRateLimit: 25
+      AccessLogSettings:
+        DestinationArn: !GetAtt ApiAccessLogs.Arn
+        Format: '{"requestId":"$context.requestId","ip":"$context.identity.sourceIp","method":"$context.httpMethod","path":"$context.path","status":"$context.status","latency":"$context.responseLatency"}'
+
+Outputs:
+  ApiUrl:
+    Value: !Sub https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com
+    Export: { Name: !Sub "${AWS::StackName}-ApiUrl" }
+  QueueUrl:
+    Value: !Ref PedidosQueue
+    Export: { Name: !Sub "${AWS::StackName}-QueueUrl" }
+  QueueArn:
+    Value: !GetAtt PedidosQueue.Arn
+    Export: { Name: !Sub "${AWS::StackName}-QueueArn" }
+  DlqUrl:
+    Value: !Ref PedidosDLQ
+  ManagerPublicIp:
+    Value: !Ref ManagerEIP
+    Export: { Name: !Sub "${AWS::StackName}-ManagerIp" }
+  ArtifactsBucket:
+    Value: !Ref ArtifactsBucket
+    Export: { Name: !Sub "${AWS::StackName}-ArtifactsBucket" }
+  RegistryUri:
+    Value: !Sub ${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com

@@ -1,0 +1,180 @@
+# Stack de Docker Swarm para AWS (EC2: 1 manager + 2 workers).
+# Despliegue:  REGISTRY=<cuenta>.dkr.ecr.us-east-1.amazonaws.com SQS_QUEUE_URL=<url> \
+#              docker stack deploy -c docker-stack.yml --with-registry-auth checkpoint
+# Variables: REGISTRY (obligatoria), TAG (por defecto latest), SQS_QUEUE_URL, AWS_REGION, CONF_VERSION.
+version: "3.8"
+
+x-ms-deploy: &ms-deploy
+  replicas: 2
+  placement:
+    preferences:
+      - spread: node.id               # alta disponibilidad: reparte las replicas entre nodos
+  update_config:
+    parallelism: 1                    # rolling update de a una replica
+    delay: 10s
+    order: start-first                # levanta la nueva antes de bajar la antigua (sin downtime)
+    failure_action: rollback
+  rollback_config:
+    parallelism: 1
+  restart_policy:
+    condition: on-failure
+    delay: 10s
+    max_attempts: 10
+  resources:
+    limits: { cpus: "0.50", memory: 512M }
+    reservations: { memory: 256M }
+
+x-ms-env: &ms-env
+  SPRING_PROFILES_ACTIVE: prod
+  DB_HOST: mysql
+  DB_USER: checkpoint
+  JAVA_OPTS: "-XX:MaxRAMPercentage=70 -XX:+ExitOnOutOfMemoryError"
+
+x-ms-secrets: &ms-secrets
+  - source: jwt_secret
+    target: jwt.secret                 # Spring lo lee via configtree:/run/secrets/
+  - source: db_password
+    target: spring.datasource.password
+
+x-healthcheck: &healthcheck
+  interval: 20s
+  timeout: 5s
+  retries: 5
+  start_period: 90s
+
+services:
+  gateway:
+    image: nginx:1.27-alpine
+    ports:
+      - target: 80
+        published: 80
+        mode: ingress                  # routing mesh: cualquier nodo recibe y balancea
+    configs:
+      - source: gateway_conf
+        target: /etc/nginx/nginx.conf
+    networks: [backend]
+    deploy:
+      replicas: 2
+      update_config: { parallelism: 1, order: start-first }
+      restart_policy: { condition: any }
+      resources:
+        limits: { cpus: "0.25", memory: 64M }
+
+  ms-auth:
+    image: ${REGISTRY:?Falta REGISTRY}/checkpoint/ms-auth:${TAG:-latest}
+    environment:
+      <<: *ms-env
+      DB_NAME: auth_db
+    secrets:
+      - source: jwt_secret
+        target: jwt.secret
+      - source: db_password
+        target: spring.datasource.password
+      - source: admin_password
+        target: auth.admin.password
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "wget", "-qO-", "http://localhost:8085/actuator/health/readiness"]
+    networks: [backend]
+    deploy: *ms-deploy
+
+  ms-clientes:
+    image: ${REGISTRY:?Falta REGISTRY}/checkpoint/ms-clientes:${TAG:-latest}
+    environment:
+      <<: *ms-env
+      DB_NAME: clientes_db
+    secrets: *ms-secrets
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "wget", "-qO-", "http://localhost:8081/actuator/health/readiness"]
+    networks: [backend]
+    deploy: *ms-deploy
+
+  ms-reservas:
+    image: ${REGISTRY:?Falta REGISTRY}/checkpoint/ms-reservas:${TAG:-latest}
+    environment:
+      <<: *ms-env
+      DB_NAME: reservas_db
+    secrets: *ms-secrets
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "wget", "-qO-", "http://localhost:8082/actuator/health/readiness"]
+    networks: [backend]
+    deploy: *ms-deploy
+
+  ms-biblioteca:
+    image: ${REGISTRY:?Falta REGISTRY}/checkpoint/ms-biblioteca:${TAG:-latest}
+    environment:
+      <<: *ms-env
+      DB_NAME: biblioteca_db
+    secrets: *ms-secrets
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "wget", "-qO-", "http://localhost:8083/actuator/health/readiness"]
+    networks: [backend]
+    deploy: *ms-deploy
+
+  ms-pedidos:
+    image: ${REGISTRY:?Falta REGISTRY}/checkpoint/ms-pedidos:${TAG:-latest}
+    environment:
+      <<: *ms-env
+      DB_NAME: pedidos_db
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      SQS_QUEUE_URL: ${SQS_QUEUE_URL:-}   # productor SQS (credenciales: LabRole de la instancia)
+    secrets: *ms-secrets
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "wget", "-qO-", "http://localhost:8084/actuator/health/readiness"]
+    networks: [backend]
+    deploy: *ms-deploy
+
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD_FILE: /run/secrets/db_password
+      MYSQL_USER: checkpoint
+      MYSQL_PASSWORD_FILE: /run/secrets/db_password
+    secrets: [db_password]
+    configs:
+      - source: mysql_init
+        target: /docker-entrypoint-initdb.d/init.sql
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 --silent"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    networks: [backend]
+    deploy:
+      replicas: 1                      # servicio con estado: una sola replica fijada al nodo con volumen
+      placement:
+        constraints: [node.labels.db == true]
+      restart_policy: { condition: any }
+      resources:
+        limits: { memory: 768M }
+
+networks:
+  backend:
+    driver: overlay
+    attachable: false
+
+volumes:
+  mysql_data:
+
+configs:
+  gateway_conf:
+    name: gateway_conf_${CONF_VERSION:-v1}   # los configs son inmutables: el nombre cambia con su contenido
+    file: ./gateway/nginx.conf
+  mysql_init:
+    name: mysql_init_${CONF_VERSION:-v1}
+    file: ./mysql/init.sql
+
+secrets:
+  jwt_secret:
+    external: true      # creados por scripts/create-secrets.sh (nunca en el repositorio)
+  db_password:
+    external: true
+  admin_password:
+    external: true

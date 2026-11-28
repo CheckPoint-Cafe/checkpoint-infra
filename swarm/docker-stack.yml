@@ -29,6 +29,11 @@ x-ms-env: &ms-env
   DB_HOST: mysql
   DB_USER: checkpoint
   JAVA_OPTS: "-XX:MaxRAMPercentage=70 -XX:+ExitOnOutOfMemoryError"
+  # Pool pequeno: 5 servicios x replicas (+1 en cada rolling start-first) comparten un MySQL.
+  # max-lifetime < wait_timeout de MySQL (600 s) para que Hikari renueve antes de que MySQL corte.
+  SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: "5"
+  SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE: "1"
+  SPRING_DATASOURCE_HIKARI_MAX_LIFETIME: "300000"
 
 x-ms-secrets: &ms-secrets
   - source: jwt_secret
@@ -130,6 +135,9 @@ services:
 
   mysql:
     image: mysql:8.4
+    # wait_timeout corto: las conexiones de tareas reemplazadas (rolling/rollback) se liberan
+    # en 10 min y no en 8 h (valor por defecto), que llegaba a agotar max_connections (151).
+    command: ["--max-connections=300", "--wait-timeout=600", "--interactive-timeout=600"]
     environment:
       MYSQL_ROOT_PASSWORD_FILE: /run/secrets/db_password
       MYSQL_USER: checkpoint

@@ -194,6 +194,7 @@ docker service rollback checkpoint_ms-clientes
 | Healthcheck `readiness` de Actuator | Swarm solo envía tráfico a réplicas listas y reemplaza las que fallan. |
 | Routing mesh + nginx con DNS de Docker | Cualquier nodo recibe tráfico y nginx balancea entre réplicas, así que al escalar no se toca nada más. |
 | MySQL con 1 réplica fijada al manager (`node.labels.db==true`) | Es un servicio con estado: un volumen local no puede compartirse entre réplicas. Los microservicios son *stateless* y escalan libremente. |
+| Pool Hikari de 5 conexiones, MySQL con `max_connections=300` y `wait_timeout=600` | Todos los servicios comparten un MySQL. Con el pool por defecto (10) y el `wait_timeout` de 8 h, las conexiones de las réplicas reemplazadas en cada rolling update agotaban las 151 conexiones y las réplicas nuevas no arrancaban (*Too many connections*). Ahora 5 servicios × 4 réplicas × 5 = 100, con margen para escalar. |
 | Docker secrets + configs versionados por hash | Credenciales cifradas en el Raft de Swarm. Los cambios en nginx o en el init generan un config nuevo sin borrar el anterior a mano. |
 | Límites de CPU y memoria por servicio | Evitan que un servicio deje sin recursos al nodo. `MaxRAMPercentage` ajusta la JVM al límite. |
 | IP elástica para el manager | El Learner Lab apaga las instancias. La IP del destino del API Gateway no cambia; los workers se buscan por etiqueta en cada ejecución. |

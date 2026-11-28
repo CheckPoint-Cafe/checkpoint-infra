@@ -12,6 +12,10 @@ on:
       tag:
         description: Tag de las imagenes a desplegar
         default: latest
+      rotar_admin_password:
+        description: Rotar el Docker secret admin_password con el valor actual de ADMIN_PASSWORD
+        type: boolean
+        default: false
 
 env:
   AWS_REGION: us-east-1
@@ -123,6 +127,7 @@ jobs:
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
           ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+          ROTAR_ADMIN_PASSWORD: ${{ inputs.rotar_admin_password && '1' || '0' }}
         run: ./scripts/create-secrets.sh
       - name: Verificar que existan imagenes en ECR
         id: images
@@ -149,11 +154,15 @@ jobs:
           API_URL: ${{ needs.provision.outputs.api }}
           ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
         run: |
+          # jq escapa la clave (comillas, barras) para que el JSON siempre sea valido
+          body=$(jq -nc --arg p "$ADMIN_PASSWORD" '{username: "admin", password: $p}')
           for i in $(seq 1 30); do
-            code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API_URL/api/auth/login" \
-              -H 'Content-Type: application/json' -d "{\"username\":\"admin\",\"password\":\"$ADMIN_PASSWORD\"}")
+            code=$(curl -s -o /tmp/resp.json -w '%{http_code}' -X POST "$API_URL/api/auth/login" \
+              -H 'Content-Type: application/json' -d "$body")
             echo "intento $i: HTTP $code"
             [ "$code" = "200" ] && exit 0
             sleep 10
           done
+          # La respuesta de error no contiene la clave; ayuda a distinguir 400 (validacion) de 401
+          echo "Ultima respuesta:"; cat /tmp/resp.json; echo
           exit 1

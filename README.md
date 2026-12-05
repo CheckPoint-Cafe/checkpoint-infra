@@ -266,6 +266,7 @@ docker service rollback checkpoint_ms-clientes
 | Pool Hikari de 5 conexiones, MySQL con `max_connections=300` y `wait_timeout=600` | Todos los servicios comparten un MySQL. Con el pool por defecto (10) y el `wait_timeout` de 8 h, las conexiones de las réplicas reemplazadas en cada rolling update agotaban las 151 conexiones y las réplicas nuevas no arrancaban (*Too many connections*). Ahora 5 servicios × 4 réplicas × 5 = 100, con margen para escalar. |
 | Docker secrets + configs versionados por hash | Credenciales cifradas en el Raft de Swarm. Los cambios en nginx o en el init generan un config nuevo sin borrar el anterior a mano. |
 | Límites de CPU y memoria por servicio | Evitan que un servicio deje sin recursos al nodo. `MaxRAMPercentage` ajusta la JVM al límite. |
+| AMI fija en `infra/base.yml` (`AmiId`) | Con el alias SSM *latest*, cada AMI nueva de AWS cambiaba el launch template y CloudFormation reemplazaba las 3 instancias en el siguiente despliegue, con lo que se perdía el volumen de MySQL. Actualizar el sistema operativo pasa a ser un cambio explícito. |
 | IP elástica para el manager | El Learner Lab apaga las instancias. La IP del destino del API Gateway no cambia; los workers se buscan por etiqueta en cada ejecución. |
 
 ### 4.6 Escalado bajo distintos escenarios de carga

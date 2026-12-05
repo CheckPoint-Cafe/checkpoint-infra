@@ -1,4 +1,4 @@
-# Checkpoint Café: infraestructura y despliegue (EP3)
+# Checkpoint Café: infraestructura y despliegue
 
 Sistema de microservicios Java 17 / Spring Boot 3.3 desplegado en **AWS (Learner Lab)** sobre un clúster **Docker Swarm**, protegido con **JWT**, expuesto mediante **API Gateway** y con procesamiento asíncrono **SQS → Lambda**.
 
@@ -15,6 +15,10 @@ Todos los repositorios deben clonarse en la misma carpeta (`checkpoint-cafe/`), 
 ---
 
 ## 1. Arquitectura
+
+![Diagrama general de arquitectura](docs/arquitectura.png)
+
+Diagrama editable en draw.io: [`docs/arquitectura.drawio`](docs/arquitectura.drawio) (abrir en <https://app.diagrams.net> → *File → Open from → Device*). Vista resumida en texto:
 
 ```
 Cliente / Postman
@@ -50,6 +54,66 @@ gateway (nginx, 2 réplicas) ── red overlay "backend" ───────�
 - **Superficie expuesta:** solo el puerto 80 (gateway) y el 22. Actuator, MySQL y los puertos de los servicios no se publican. Los puertos de Swarm (2377, 7946, 4789) solo se abren entre nodos del mismo security group.
 - **Imágenes:** usuario no-root, JRE Alpine, `HEALTHCHECK`, escaneo en ECR (*scan on push*) y Trivy en el pipeline.
 
+### Arquitectura interna de cada microservicio
+Todos los microservicios siguen la misma estructura en capas de Spring Boot, con inyección de dependencias por constructor:
+
+| Capa / paquete | Responsabilidad | Ejemplo (`ms-pedidos`) |
+| --- | --- | --- |
+| `controller` | API REST: rutas, verbos, códigos HTTP, `@Valid` | `PedidoController` (`GET/POST/PUT/DELETE /api/pedidos`, `PATCH /{id}/estado`) |
+| `service` | Reglas de negocio y transacciones (`@Transactional`) | `PedidoService` (estado inicial, publicación en SQS) |
+| `repository` | Acceso a datos con Spring Data JPA | `PedidoRepository` (`@EntityGraph`, consulta derivada `findByClienteIdOrderByIdDesc`) |
+| `model` | Entidades JPA con Bean Validation | `Pedido` 1..N `DetallePedido` |
+| `exception` | Errores en JSON uniforme (`@RestControllerAdvice`) | `GlobalExceptionHandler`, `ErrorResponse` |
+| `config` | Seguridad JWT (resource server) | `SecurityConfig` |
+| `messaging` | Integración con AWS SQS | `PedidoEventPublisher` |
+
+**Modelo de datos y relaciones JPA (`ms-pedidos`):** `Pedido` (`@OneToMany(mappedBy = "pedido", cascade = ALL, orphanRemoval = true)`) y `DetallePedido` (`@ManyToOne(optional = false)`, FK `pedido_id`). Cada servicio tiene su propia base de datos (*database per service*), por eso las relaciones entre servicios se hacen por identificador (`clienteId`) y no con claves foráneas entre bases.
+
+```
+pedido (id PK, cliente_id, producto, cantidad, estado, fecha_creacion)
+   1
+   │
+   N
+detalle_pedido (id PK, pedido_id FK → pedido.id, producto, cantidad, precio_unitario)
+```
+
+**Respuestas de error** (todas en JSON, mismo formato en los 4 servicios CRUD):
+
+| Caso | HTTP | Ejemplo de cuerpo |
+| --- | --- | --- |
+| Datos inválidos (`@Valid`) | 400 | `{"status":400,"error":"Bad Request","mensaje":"La solicitud tiene datos invalidos","path":"/api/clientes","campos":{"correo":"El correo no tiene un formato valido"}}` |
+| JSON mal formado / parámetro inválido | 400 | `{"status":400,"mensaje":"El cuerpo de la solicitud no es un JSON valido",...}` |
+| Sin token / token inválido | 401 | (Spring Security) |
+| Rol insuficiente (`DELETE` como USER) | 403 | (Spring Security) |
+| Recurso inexistente | 404 | `{"status":404,"mensaje":"Pedido 99 no encontrado","path":"/api/pedidos/99"}` |
+| Regla de negocio (espacio ocupado, material prestado) | 409 | `{"status":409,"mensaje":"Espacio ocupado en ese horario",...}` |
+
+### Persistencia
+- `pom.xml`: `spring-boot-starter-data-jpa`, `spring-boot-starter-validation`, `mysql-connector-j` (producción) y `h2` (local y pruebas).
+- `application.properties`: H2 en archivo para desarrollo, `ddl-auto=update`, `open-in-view=false`.
+- `application-prod.properties` (perfil `prod`, activo en Swarm): `jdbc:mysql://mysql:3306/<servicio>_db`; la contraseña llega como Docker secret (`spring.datasource.password`) y el pool Hikari se limita a 5 conexiones.
+
+### Maven (compilar, probar y empaquetar)
+```bash
+cd ms-pedidos
+mvn clean compile          # compila
+mvn test                   # pruebas (seguridad JWT, CRUD con persistencia, errores 400/404, relación OneToMany)
+mvn clean package          # genera target/ms-pedidos-1.0.0.jar (jar ejecutable de Spring Boot)
+java -jar target/ms-pedidos-1.0.0.jar   # ejecutar el jar en local (puerto 8084)
+mvn verify                 # lo que corre el pipeline: compila + pruebas + empaquetado
+```
+Sin Maven instalado: `docker run --rm -v "$PWD":/w -w /w maven:3.9-eclipse-temurin-17 mvn verify`.
+
+### Estrategia de ramas (Git Flow simplificado)
+| Rama | Uso | Pipeline |
+| --- | --- | --- |
+| `main` | Versión desplegada en AWS. Solo recibe merges desde `develop` por pull request. | build + test + imagen + **despliegue** |
+| `develop` | Integración de funcionalidades terminadas. | build + test |
+| `feature/<nombre>` | Una funcionalidad o corrección (p. ej. `feature/eft-validaciones-errores`). Sale de `develop` y vuelve por PR. | build + test en el PR hacia `main` |
+| `fix/<nombre>` | Correcciones puntuales sobre lo desplegado. | ídem |
+
+Mensajes de commit con [Conventional Commits](https://www.conventionalcommits.org/es/): `feat(pedidos): ...`, `fix(ci): ...`, `test(...)`, `docs: ...`.
+
 ---
 
 ## 2. Ejecución local (Docker Compose)
@@ -68,7 +132,7 @@ docker compose ps
 
 1. Importar `Checkpoint.postman_collection.json`.
 2. Ejecutar **MS Auth → Login admin** (`admin` / `admin123` en local). El token queda en la variable `{{token}}` y la colección lo envía como `Bearer` automáticamente.
-3. Ejecutar el resto de carpetas igual que en la EP2.
+3. Ejecutar el resto de carpetas. Cada servicio incluye casos correctos y de error (400 por validación, 404, 409) con tests automáticos de Postman; en **MS Pedidos** está el pedido con varios detalles (relación OneToMany).
 
 > **Si vienen de la EP2:** los volúmenes `checkpoint-infra_*_data` creados entonces tienen archivos de `root`, y las imágenes de la EP3 corren como el usuario no-root `spring` (uid 100). Los GET funcionan, pero los POST/PUT/DELETE fallan con *"The database is read only"* (500). Se corrige sin perder datos:
 > ```bash
@@ -204,6 +268,20 @@ docker service rollback checkpoint_ms-clientes
 | Límites de CPU y memoria por servicio | Evitan que un servicio deje sin recursos al nodo. `MaxRAMPercentage` ajusta la JVM al límite. |
 | IP elástica para el manager | El Learner Lab apaga las instancias. La IP del destino del API Gateway no cambia; los workers se buscan por etiqueta en cada ejecución. |
 
+### 4.6 Escalado bajo distintos escenarios de carga
+`scripts/load-test.sh` reporta códigos HTTP, *throughput* (req/s) y latencia promedio, p50, p95 y máxima. Procedimiento (consola LOCAL para la carga y consola MANAGER para escalar):
+
+| Paso | Consola | Comando |
+| --- | --- | --- |
+| 1. Carga baja con 2 réplicas | LOCAL | `./scripts/load-test.sh 100 5` |
+| 2. Carga alta con 2 réplicas | LOCAL | `./scripts/load-test.sh 600 50` |
+| 3. Escalar | MANAGER | `docker service scale checkpoint_ms-pedidos=4` y `docker service ps checkpoint_ms-pedidos --filter desired-state=running` |
+| 4. Repetir carga alta con 4 réplicas | LOCAL | `./scripts/load-test.sh 600 50` (comparar p95 y errores) |
+| 5. Observar consumo | MANAGER | `docker stats --no-stream` |
+| 6. Volver a 2 réplicas | MANAGER | `docker service scale checkpoint_ms-pedidos=2` |
+
+Sobre 25 req/s el API Gateway responde **429**: es el *throttling* configurado para proteger el backend, no una falla de los servicios.
+
 ---
 
 ## 5. Cola SQS y función serverless
@@ -222,19 +300,22 @@ API_URL=$API_URL ADMIN_PASSWORD=... ./scripts/load-test.sh 300 30   # mientras s
 
 ---
 
-## 6. Guion sugerido para el video (3–8 min)
-| # | IE | Qué mostrar |
-| --- | --- | --- |
-| 1 | IE2 | `docker compose up --build -d`, `docker compose ps`; en Postman: login, 401 sin token y 200 con token en los 5 servicios |
-| 2 | IE3 | Recorrer `swarm/docker-stack.yml` (servicios, réplicas, `deploy`, red overlay, secrets); `docker stack services checkpoint` |
-| 3 | IE6 | Commit + push en un microservicio → pipeline en Actions (build, test, ECR, deploy) → endpoint respondiendo por el API Gateway |
-| 4 | IE8 | `docker service scale checkpoint_ms-pedidos=4`, `docker service ps`, y bajar a 2 mientras `load-test.sh` sigue con 200 |
-| 5 | IE9 | Tabla 4.5: escalabilidad, disponibilidad y mantenibilidad con ejemplos |
-| 6 | IE11 | Consola SQS: cola, DLQ, redrive y por qué el pedido es asíncrono |
-| 7 | IE12 | API Gateway: ruta `/api/{proxy+}`, throttling, logs; `/actuator` no expuesto; 401 sin JWT |
-| 8 | IE13 | Lambda: código, disparador SQS, variables de entorno y logs en CloudWatch |
-| 9 | IE14 | Crear pedido (`EN_COLA`), mensaje en la cola, log de la Lambda y pedido `EN_PREPARACION` |
-| 10 | IE15 | `e2e-test.sh` + `load-test.sh` con réplicas escaladas |
+## 6. Dónde se evidencia cada requisito
+| Requisito | Dónde |
+| --- | --- |
+| Diagrama de arquitectura | `docs/arquitectura.png` / `docs/arquitectura.drawio` |
+| Capas controller / service / repository / model | `ms-*/src/main/java/cl/checkpoint/<servicio>/` |
+| Relaciones JPA `@OneToMany` / `@ManyToOne` | `ms-pedidos`: `model/Pedido.java`, `model/DetallePedido.java` |
+| Endpoints REST, validación y manejo de errores | `controller/`, `exception/GlobalExceptionHandler.java`; colección Postman |
+| Pruebas automatizadas | `ms-*/src/test` (`mvn verify`) |
+| Dockerfile multi-stage, no-root, healthcheck | `ms-*/Dockerfile` |
+| Docker Compose (local) y stack de Swarm | `compose.yaml`, `swarm/docker-stack.yml` |
+| Pipelines CI/CD y etapas que configuran la nube | `ms-*/.github/workflows/ci-cd.yml`, `.github/workflows/infra.yml`, `fn-pedidos/.github/workflows/ci-cd.yml` |
+| Infraestructura como código | `infra/base.yml`, `fn-pedidos/template.yml` |
+| Clúster Swarm (manager + workers) | `scripts/swarm-init.sh`, sección 4 |
+| Escalado y carga | `scripts/scale.sh`, `scripts/load-test.sh`, sección 4.6 |
+| Cola SQS + Lambda (productor / consumidor) | `ms-pedidos/.../messaging/PedidoEventPublisher.java`, `fn-pedidos/` |
+| Prueba de extremo a extremo | `scripts/e2e-test.sh` |
 
 ---
 

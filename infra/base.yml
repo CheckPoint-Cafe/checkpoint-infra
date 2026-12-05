@@ -17,9 +17,13 @@ Parameters:
     Type: String
     Default: 0.0.0.0/0
     Description: Origen permitido para SSH (los runners de GitHub Actions no tienen IP fija)
-  LatestAmiId:
-    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
-    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+  # AMI fija (Amazon Linux 2023). No usar el alias SSM "latest": cada AMI nueva que publica AWS
+  # cambia el launch template y CloudFormation REEMPLAZA las instancias, perdiendo el volumen de MySQL.
+  # Para actualizar el SO a proposito:
+  #   aws ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 --query Parameter.Value
+  AmiId:
+    Type: AWS::EC2::Image::Id
+    Default: ami-03131b864b200af53
 
 Resources:
   # ---------------------------------------------------------------- Registro de imagenes
@@ -118,7 +122,7 @@ Resources:
     Type: AWS::EC2::LaunchTemplate
     Properties:
       LaunchTemplateData:
-        ImageId: !Ref LatestAmiId
+        ImageId: !Ref AmiId
         InstanceType: !Ref InstanceType
         KeyName: !Ref KeyName
         IamInstanceProfile: { Name: LabInstanceProfile }
